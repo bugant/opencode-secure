@@ -1,0 +1,89 @@
+# opencode-secure
+
+Runs [OpenCode](https://opencode.ai) inside a rootless, sandboxed Fedora
+container using Podman, keeping the AI agent isolated from the host while
+still giving it access to your project.
+
+## Requirements
+
+- Linux with `bash`
+- Podman with the rootless socket enabled:
+
+  ```sh
+  systemctl --user start podman.socket
+  ```
+
+## Usage
+
+```sh
+./opencode-secure.sh /path/to/your/project
+```
+
+You can pass more than one path:
+
+```sh
+./opencode-secure.sh /path/to/frontend /path/to/backend
+```
+
+The script:
+
+1. Resolves the project paths to absolute paths.
+2. Builds a Fedora image with OpenCode and the base tooling (git, gcc, make,
+   python3, nodejs, podman-remote, etc.).
+3. Starts a container with your project mounted at `/workspace`, a persistent
+   OpenCode config at `~/.config/opencode-secure`, and the host's Podman
+   socket, so OpenCode can manage containers as if it were running on the host.
+4. Drops you into a shell inside the container (as an unprivileged user).
+
+A single path is mounted directly at `/workspace`, as before. When you pass
+several paths, each one is mounted in its own subdirectory named after the
+path's basename, for example `/workspace/frontend` and `/workspace/backend`.
+If two paths have the same basename, later ones get a numeric suffix such as
+`backend-2`. Duplicate paths are ignored.
+
+## Installing extra packages per project
+
+Some projects need tools that aren't in the base image. To have the script
+install additional RPM packages when the container is built, add a dependency
+manifest to the project directory. When multiple paths are passed, the
+manifests from all of them are merged. The script looks for (first match wins
+per project):
+
+- `.opencode.toml`
+- `.opencode.yaml`
+- `.opencode.yml`
+- `.opencode-secure.toml`
+- `.opencode-secure.yaml`
+- `.opencode-secure.yml`
+
+List the RPM package names under the `rpm_packages` key (`rpms`, `packages`,
+and `dependencies` are accepted as aliases). Both TOML and YAML are supported:
+
+```toml
+# .opencode.toml
+rpm_packages = ["gcc", "openssl-devel"]
+
+# or under a table:
+[rpms]
+packages = ["gcc", "make"]
+```
+
+```yaml
+# .opencode.yaml
+rpm_packages:
+  - gcc
+  - openssl-devel
+  - vim
+```
+
+Comments, single- or double-quoted strings, inline arrays, and multi-line
+arrays are all supported. The declared packages are installed with
+`dnf install` while building the image, before the container is started.
+
+## Notes
+
+- The image is rebuilt on every launch so OpenCode is always up to date.
+- The container runs with `--security-opt no-new-privileges`, a PID limit, and
+  `--userns=keep-id`, so everything inside runs as your current user.
+- The OpenCode config is shared via `~/.config/opencode-secure` so your setup
+  persists between runs.
