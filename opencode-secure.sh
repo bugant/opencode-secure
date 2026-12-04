@@ -1,9 +1,26 @@
 #!/bin/bash
-# Usage: ./opencode-secure.sh /path/to/repo [/path/to/another/repo ...]
+# Usage: ./opencode-secure.sh [--env NAME]... [--] /path/to/repo [/path/to/another/repo ...]
 # set -e
 
+PODMAN_ENV_ARGS=()
+while [[ ${1-} == --env ]]; do
+  if [[ ! ${2-} =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+    echo "Error: --env requires a variable name, not a value or pattern." >&2
+    exit 1
+  fi
+  if ! printenv "$2" >/dev/null; then
+    echo "Error: $2 is not exported in the launcher environment." >&2
+    exit 1
+  fi
+  PODMAN_ENV_ARGS+=(--env "$2")
+  shift 2
+done
+if [[ ${1-} == -- ]]; then
+  shift
+fi
+
 if [ $# -eq 0 ]; then
-  echo "Usage: $0 /path/to/your/project [/path/to/another/project ...]"
+  echo "Usage: $0 [--env NAME]... [--] /path/to/your/project [/path/to/another/project ...]" >&2
   exit 1
 fi
 
@@ -16,7 +33,7 @@ for path in "$@"; do
     exit 1
   fi
 
-  TARGET_DIR=$(realpath "$path") || {
+  TARGET_DIR=$(realpath -- "$path") || {
     echo "Error: Could not resolve path '$path'."
     exit 1
   }
@@ -262,6 +279,7 @@ podman run -it --rm \
   -v "$OPENCODE_CONFIG_DIR":/home/opencodeuser/.opencode:cached \
   -v "$OPENCODE_LOCAL_DIR":/home/opencodeuser/.local/share/opencode:cached \
   -v "$PODMAN_SOCK":/run/podman/podman.sock \
+  "${PODMAN_ENV_ARGS[@]}" \
   -e HOST_WORKSPACE_FOLDER="$HOST_WORKSPACE_FOLDER" \
   -w /workspace \
   --security-opt label=disable \

@@ -44,6 +44,21 @@ path's basename, for example `/workspace/frontend` and `/workspace/backend`.
 If two paths have the same basename, later ones get a numeric suffix such as
 `backend-2`. Duplicate paths are ignored.
 
+## Forwarding environment variables
+
+Use `--env NAME` before the project paths for each exported host variable you
+want in the running container. For example:
+
+```sh
+export EXTRA_STREAM=beta FEDORA_ARCH=x86_64
+./opencode-secure.sh --env EXTRA_STREAM --env FEDORA_ARCH -- /path/to/project
+```
+
+The `--` separator is optional. Pass names only; unset variables, `NAME=value`
+arguments to `--env`, and wildcard patterns are rejected. Values are available
+to OpenCode and the commands it runs. The launcher passes only the names to
+`podman run` and does not add them as image build arguments.
+
 ## Installing extra packages per project
 
 Some projects need tools that aren't in the base image. To have the script
