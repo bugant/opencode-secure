@@ -7,6 +7,9 @@ still giving it access to your project.
 ## Requirements
 
 - Linux with `bash`
+- Only for projects with dependency manifests: Python 3 on the host. TOML
+  requires Python 3.11 or newer; YAML requires PyYAML in the system Python
+  or active virtual environment (`python3-pyyaml` on Fedora).
 - Podman with the rootless socket enabled:
 
   ```sh
@@ -49,12 +52,12 @@ manifest to the project directory. When multiple paths are passed, the
 manifests from all of them are merged. The script looks for (first match wins
 per project):
 
-- `.opencode.toml`
-- `.opencode.yaml`
-- `.opencode.yml`
 - `.opencode-secure.toml`
 - `.opencode-secure.yaml`
 - `.opencode-secure.yml`
+- `.opencode.toml`
+- `.opencode.yaml`
+- `.opencode.yml`
 
 List the RPM package names under the `rpm_packages` key (`rpms`, `packages`,
 and `dependencies` are accepted as aliases). Both TOML and YAML are supported:
@@ -76,9 +79,12 @@ rpm_packages:
   - vim
 ```
 
-Comments, single- or double-quoted strings, inline arrays, and multi-line
-arrays are all supported. The declared packages are installed with
-`dnf install` while building the image, before the container is started.
+Use a list of strings. Package names may contain ASCII letters, digits, `.`,
+`_`, `+`, and `-`, but must not start with `-`. Both formats support comments
+and multiline lists. Manifests are limited to 1 MiB; YAML aliases (`*anchor`)
+are not supported. An invalid manifest or package name stops the launcher
+before it builds the image. Valid names are deduplicated across projects and
+passed to `dnf install` during the image build.
 
 ## Notes
 

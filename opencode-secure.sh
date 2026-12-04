@@ -95,81 +95,92 @@ echo "Starting opencode sandbox setup"
 #   .opencode-secure.yml
 # ---------------------------------------------------------------------------
 
-PROJECT_RPMS=()
-declare -A PROJECT_RPM_SEEN=()
-
-get_project_rpms() {
-  local target_dir="$1"
-  local manifest=""
-  local f
+PROJECT_MANIFESTS=()
+for TARGET_DIR in "${TARGET_DIRS[@]}"; do
   for f in .opencode-secure.toml .opencode-secure.yaml .opencode-secure.yml \
            .opencode.toml .opencode.yaml .opencode.yml; do
-    if [ -f "$target_dir/$f" ]; then
-      manifest="$target_dir/$f"
+    if [ -f "$TARGET_DIR/$f" ]; then
+      PROJECT_MANIFESTS+=("$TARGET_DIR/$f")
+      echo "Found project dependency manifest: $TARGET_DIR/$f"
       break
     fi
   done
-  [ -z "$manifest" ] && return 0
+done
 
-  echo "Found project dependency manifest: $manifest"
+PROJECT_RPMS=()
+if [ ${#PROJECT_MANIFESTS[@]} -gt 0 ]; then
+  # Isolated mode keeps modules in the current project off Python's import path.
+  package_names=$(python3 -I - "${PROJECT_MANIFESTS[@]}" <<'PYTHON'
+import re
+import sys
+from pathlib import Path
 
-  local name
-  while IFS= read -r name; do
-    [ -z "$name" ] && continue
-    case "$name" in
-      *[!a-zA-Z0-9._+-]*|"") continue ;;
-    esac
-    if [ -z "${PROJECT_RPM_SEEN[$name]:-}" ]; then
-      PROJECT_RPM_SEEN[$name]=1
-      PROJECT_RPMS+=("$name")
-    fi
-  done < <(awk '
-    BEGIN { block = 0 }
-    {
-      line = $0
-      if (block && $0 ~ /^[[:space:]]*\[[^]]*\]/) block = 0
-      if (block && $0 ~ /^[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*[=:]/) block = 0
-      if ($0 ~ /^[[:space:]]*(rpm_packages|rpms|packages|dependencies)[[:space:]]*[=:]/) {
-        block = 1
-        line = $0
-      }
-      if (!block) next
+PACKAGE_KEYS = {"rpm_packages", "rpms", "packages", "dependencies"}
+PACKAGE_NAME = re.compile(r"[A-Za-z0-9._+][A-Za-z0-9._+-]*")
+MAX_BYTES = 1024 * 1024
 
-      if ($0 ~ /^[[:space:]]*-[[:space:]]+/) {
-        item = $0
-        sub(/^[[:space:]]*-[[:space:]]+/, "", item)
-        sub(/[[:space:]]*#.*$/, "", item)
-        gsub(/["'"'"']/, "", item)
-        gsub(/[[:space:]]/, "", item)
-        if (item != "") print item
-        next
-      }
 
-      sub(/[[:space:]]*#.*$/, "", line)
-      while (match(line, /["'"'"'][^"'"'"']*["'"'"']/)) {
-        pkg = substr(line, RSTART + 1, RLENGTH - 2)
-        gsub(/[[:space:]]/, "", pkg)
-        if (pkg != "") print pkg
-        line = substr(line, RSTART + RLENGTH)
-      }
-      while (match(line, /\[[^]]*\]/)) {
-        arr = substr(line, RSTART, RLENGTH)
-        gsub(/[][[:space:]"'"'"']/, "", arr)
-        n = split(arr, t, ",")
-        for (i = 1; i <= n; i++) if (t[i] != "") print t[i]
-        line = substr(line, RSTART + RLENGTH)
-      }
-    }
-  ' "$manifest")
+def load_manifest(path):
+    with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("manifest exceeds 1 MiB")
+    if path.suffix == ".toml":
+        try:
+            import tomllib
+        except ImportError:
+            raise ValueError("TOML manifests require Python 3.11 or newer")
+        return tomllib.loads(data.decode("utf-8"))
 
-  if [ ${#PROJECT_RPMS[@]} -gt 0 ]; then
+    try:
+        import yaml
+    except ImportError:
+        raise ValueError("YAML manifests require PyYAML (Fedora: python3-pyyaml)")
+    try:
+        # A small input with aliases can expand into a much larger structure.
+        if any(isinstance(token, yaml.AliasToken) for token in yaml.scan(data)):
+            raise ValueError("YAML aliases are not supported")
+        return yaml.safe_load(data)
+    except yaml.YAMLError as error:
+        raise ValueError(str(error)) from error
+
+
+def package_names(table):
+    for key, value in table.items():
+        # A table can group declarations, e.g. [rpms] with a packages list.
+        if isinstance(value, dict) and (key not in PACKAGE_KEYS or PACKAGE_KEYS.intersection(value)):
+            yield from package_names(value)
+        elif key in PACKAGE_KEYS:
+            if not isinstance(value, list):
+                raise ValueError(f"{key} must be a list of package names")
+            for name in value:
+                if not isinstance(name, str) or not PACKAGE_NAME.fullmatch(name):
+                    raise ValueError(f"invalid RPM package name in {key}: {name!r}")
+                yield name
+
+
+packages = {}
+for filename in sys.argv[1:]:
+    try:
+        manifest = load_manifest(Path(filename))
+        if manifest is None:  # Empty YAML document
+            continue
+        if not isinstance(manifest, dict):
+            raise ValueError("expected a mapping of keys to values")
+        for name in package_names(manifest):
+            packages[name] = None  # Deduplicate while preserving declaration order.
+    except (OSError, ValueError, RecursionError) as error:
+        sys.exit(f"Error reading {filename}: {error}")
+
+for name in packages:
+    print(name)
+PYTHON
+  ) || exit 1
+  if [ -n "$package_names" ]; then
+    mapfile -t PROJECT_RPMS <<< "$package_names"
     echo "Additional RPM packages to install: ${PROJECT_RPMS[*]}"
   fi
-}
-
-for TARGET_DIR in "${TARGET_DIRS[@]}"; do
-  get_project_rpms "$TARGET_DIR"
-done
+fi
 
 cat <<'DOCKERFILE' > "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
 FROM fedora:44
