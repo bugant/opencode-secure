@@ -51,6 +51,11 @@ OPENCODE_CONFIG_DIR="$HOME/.config/opencode-secure"
 OPENCODE_LOCAL_DIR="$HOME/.local/share/opencode-secure"
 mkdir -p "$OPENCODE_WORKSPACE" "$OPENCODE_CONFIG_DIR" "$OPENCODE_LOCAL_DIR"
 
+PODMAN_CONFIG_MOUNT=()
+if [ -d "$HOME/.config/opencode" ]; then
+  PODMAN_CONFIG_MOUNT=(-v "$HOME/.config/opencode:/mnt/opencode-config:ro")
+fi
+
 # Mount each path inside /workspace. A single path keeps the original
 # behaviour and is mounted directly at /workspace; with multiple paths, each
 # one gets its own subdirectory named after the path's basename.
@@ -276,6 +281,7 @@ echo "Starting opencode-secure sandbox"
 podman run -it --rm \
   --userns=keep-id:uid=1000,gid=1000 \
   "${PODMAN_WORKSPACE_MOUNTS[@]}" \
+  "${PODMAN_CONFIG_MOUNT[@]}" \
   -v "$OPENCODE_CONFIG_DIR":/home/opencodeuser/.opencode:cached \
   -v "$OPENCODE_LOCAL_DIR":/home/opencodeuser/.local/share/opencode:cached \
   -v "$PODMAN_SOCK":/run/podman/podman.sock \
@@ -285,4 +291,13 @@ podman run -it --rm \
   --security-opt label=disable \
   --security-opt no-new-privileges \
   --pids-limit=4096 \
-  opencode-fedora
+  opencode-fedora -ec '
+    if [[ -d /mnt/opencode-config ]]; then
+      # OpenCode needs a writable config directory for its own service.json.
+      config="$HOME/.config/opencode"
+      mkdir -p "$config"
+      find /mnt/opencode-config -mindepth 1 -maxdepth 1 ! -name service.json \
+        -exec ln -s -t "$config" -- {} +
+    fi
+    exec /bin/bash
+  '

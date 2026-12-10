@@ -38,6 +38,11 @@ The script:
    socket, so OpenCode can manage containers as if it were running on the host.
 4. Drops you into a shell inside the container (as an unprivileged user).
 
+If `~/.config/opencode` exists on the host, the launcher mounts it read-only
+at `/mnt/opencode-config` and links its contents into the container user's
+`~/.config/opencode`. OpenCode loads your global settings there and creates
+its own `service.json`. To change the shared settings, edit them on the host.
+
 A single path is mounted directly at `/workspace`, as before. When you pass
 several paths, each one is mounted in its own subdirectory named after the
 path's basename, for example `/workspace/frontend` and `/workspace/backend`.
@@ -50,8 +55,8 @@ Use `--env NAME` before the project paths for each exported host variable you
 want in the running container. For example:
 
 ```sh
-export EXTRA_STREAM=beta FEDORA_ARCH=x86_64
-./opencode-secure.sh --env EXTRA_STREAM --env FEDORA_ARCH -- /path/to/project
+export YOUR_VAR=foo ANOTHER_VAR=bar
+./opencode-secure.sh --env YOUR_VAR --env ANOTHER_VAR -- /path/to/project
 ```
 
 The `--` separator is optional. Pass names only; unset variables, `NAME=value`
