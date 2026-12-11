@@ -1,11 +1,23 @@
 #!/bin/bash
-# Usage: ./opencode-secure.sh [--env NAME]... [--ai-gateway-credentials-file HOME_RELATIVE_PATH] [--] PROJECT...
+# Usage: ./opencode-secure.sh [--image IMAGE] [--env NAME]... [--ai-gateway-credentials-file HOME_RELATIVE_PATH] [--] PROJECT...
 # set -e
 
 PODMAN_ENV_ARGS=()
 credentials_path=
+image=
 while [[ $# -gt 0 ]]; do
   case $1 in
+    --image)
+      if [[ -n $image ]]; then
+        echo "Error: --image may only be specified once." >&2
+        exit 1
+      fi
+      if [[ -z ${2-} || $2 == -* || $2 == *[[:space:]]* ]]; then
+        echo "Error: --image requires a Podman image name or ID." >&2
+        exit 1
+      fi
+      image=$2
+      ;;
     --env)
       if [[ ! ${2-} =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
         echo "Error: --env requires a variable name, not a value or pattern." >&2
@@ -35,7 +47,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ $# -eq 0 ]; then
-  echo "Usage: $0 [--env NAME]... [--ai-gateway-credentials-file HOME_RELATIVE_PATH] [--] PROJECT..." >&2
+  echo "Usage: $0 [--image IMAGE] [--env NAME]... [--ai-gateway-credentials-file HOME_RELATIVE_PATH] [--] PROJECT..." >&2
   exit 1
 fi
 
@@ -88,10 +100,9 @@ for path in "$@"; do
   TARGET_DIRS+=("$TARGET_DIR")
 done
 
-OPENCODE_WORKSPACE="$HOME/opencode-workspace"
 OPENCODE_CONFIG_DIR="$HOME/.config/opencode-secure"
 OPENCODE_LOCAL_DIR="$HOME/.local/share/opencode-secure"
-mkdir -p "$OPENCODE_WORKSPACE" "$OPENCODE_CONFIG_DIR" "$OPENCODE_LOCAL_DIR"
+mkdir -p "$OPENCODE_CONFIG_DIR" "$OPENCODE_LOCAL_DIR" || exit 1
 
 PODMAN_CONFIG_MOUNT=()
 if [ -d "$HOME/.config/opencode" ]; then
@@ -144,37 +155,28 @@ fi
 
 echo "Starting opencode sandbox setup"
 
-# ---------------------------------------------------------------------------
-# Optional per-project RPM dependencies
-#
-# Place one of the following files in the project directory to declare extra
-# packages that should be installed inside the sandbox. List the RPM package
-# names under the "rpm_packages" key (aliases: rpms, packages, dependencies).
-#
-#   .opencode.toml          rpm_packages = ["gcc", "openssl-devel"]
-#   .opencode-secure.toml
-#   .opencode.yaml          rpm_packages:
-#   .opencode-secure.yaml      - gcc
-#   .opencode.yml              - openssl-devel
-#   .opencode-secure.yml
-# ---------------------------------------------------------------------------
+if [[ -z $image ]]; then
+  image=opencode-fedora
+  OPENCODE_WORKSPACE="$HOME/opencode-workspace"
+  mkdir -p "$OPENCODE_WORKSPACE" || exit 1
 
-PROJECT_MANIFESTS=()
-for TARGET_DIR in "${TARGET_DIRS[@]}"; do
-  for f in .opencode-secure.toml .opencode-secure.yaml .opencode-secure.yml \
-           .opencode.toml .opencode.yaml .opencode.yml; do
-    if [ -f "$TARGET_DIR/$f" ]; then
-      PROJECT_MANIFESTS+=("$TARGET_DIR/$f")
-      echo "Found project dependency manifest: $TARGET_DIR/$f"
-      break
-    fi
+  # Install optional RPM dependencies from the first manifest in each project.
+  PROJECT_MANIFESTS=()
+  for TARGET_DIR in "${TARGET_DIRS[@]}"; do
+    for f in .opencode-secure.toml .opencode-secure.yaml .opencode-secure.yml \
+             .opencode.toml .opencode.yaml .opencode.yml; do
+      if [ -f "$TARGET_DIR/$f" ]; then
+        PROJECT_MANIFESTS+=("$TARGET_DIR/$f")
+        echo "Found project dependency manifest: $TARGET_DIR/$f"
+        break
+      fi
+    done
   done
-done
 
-PROJECT_RPMS=()
-if [ ${#PROJECT_MANIFESTS[@]} -gt 0 ]; then
-  # Isolated mode keeps modules in the current project off Python's import path.
-  package_names=$(python3 -I - "${PROJECT_MANIFESTS[@]}" <<'PYTHON'
+  PROJECT_RPMS=()
+  if [ ${#PROJECT_MANIFESTS[@]} -gt 0 ]; then
+    # Isolated mode keeps modules in the current project off Python's import path.
+    package_names=$(python3 -I - "${PROJECT_MANIFESTS[@]}" <<'PYTHON'
 import re
 import sys
 from pathlib import Path
@@ -239,14 +241,14 @@ for filename in sys.argv[1:]:
 for name in packages:
     print(name)
 PYTHON
-  ) || exit 1
-  if [ -n "$package_names" ]; then
-    mapfile -t PROJECT_RPMS <<< "$package_names"
-    echo "Additional RPM packages to install: ${PROJECT_RPMS[*]}"
+    ) || exit 1
+    if [ -n "$package_names" ]; then
+      mapfile -t PROJECT_RPMS <<< "$package_names"
+      echo "Additional RPM packages to install: ${PROJECT_RPMS[*]}"
+    fi
   fi
-fi
 
-cat <<'DOCKERFILE' > "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
+  cat <<'DOCKERFILE' > "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
 FROM fedora:44
 
 ARG BUILD_USER=opencodeuser
@@ -295,18 +297,17 @@ RUN curl -fsSL https://opencode.ai/v2/install | bash && \
     chmod +x /usr/bin/opencode
 DOCKERFILE
 
-# Install any project-specific RPM packages declared in the project directory
-if [ ${#PROJECT_RPMS[@]} -gt 0 ]; then
-  {
-    echo "RUN dnf install -y \\"
-    for pkg in "${PROJECT_RPMS[@]}"; do
-      echo "    $pkg \\"
-    done
-    echo "    && dnf clean all"
-  } >> "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
-fi
+  if [ ${#PROJECT_RPMS[@]} -gt 0 ]; then
+    {
+      echo "RUN dnf install -y \\"
+      for pkg in "${PROJECT_RPMS[@]}"; do
+        echo "    $pkg \\"
+      done
+      echo "    && dnf clean all"
+    } >> "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
+  fi
 
-cat <<'DOCKERFILE' >> "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
+  cat <<'DOCKERFILE' >> "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
 USER $BUILD_USER
 WORKDIR /workspace
 
@@ -315,12 +316,16 @@ ENV PATH="/usr/bin:${PATH}"
 ENTRYPOINT ["/bin/bash"]
 DOCKERFILE
 
-echo "Building the OpenCode Fedora image"
-podman build --build-arg CACHEBUST=$(date +%s) -t opencode-fedora -f "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora" "$OPENCODE_WORKSPACE"
-rm "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
-echo "Built OpenCode Fedora image successfully"
+  echo "Building the OpenCode Fedora image"
+  podman build --build-arg "CACHEBUST=$(date +%s)" -t "$image" -f "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora" "$OPENCODE_WORKSPACE"
+  build_status=$?
+  rm "$OPENCODE_WORKSPACE/Dockerfile.opencode-fedora"
+  if (( build_status != 0 )); then
+    exit "$build_status"
+  fi
+fi
 
-echo "Starting opencode-secure sandbox"
+echo "Starting opencode-secure sandbox with image $image"
 podman run -it --rm \
   --userns=keep-id:uid=1000,gid=1000 \
   "${PODMAN_WORKSPACE_MOUNTS[@]}" \
@@ -335,7 +340,8 @@ podman run -it --rm \
   --security-opt label=disable \
   --security-opt no-new-privileges \
   --pids-limit=4096 \
-  opencode-fedora -ec '
+  --entrypoint /bin/bash \
+  "$image" -ec '
     if [[ -d /mnt/opencode-config ]]; then
       # OpenCode needs a writable config directory for its own service.json.
       config="$HOME/.config/opencode"

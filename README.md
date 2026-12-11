@@ -7,9 +7,9 @@ still giving it access to your project.
 ## Requirements
 
 - Linux with `bash`
-- Only for projects with dependency manifests: Python 3 on the host. TOML
-  requires Python 3.11 or newer; YAML requires PyYAML in the system Python
-  or active virtual environment (`python3-pyyaml` on Fedora).
+- Python 3 on the host if building the default image with a project dependency
+  manifest. TOML requires Python 3.11 or newer; YAML requires PyYAML in the
+  system Python or active virtual environment (`python3-pyyaml` on Fedora).
 - Podman with the rootless socket enabled:
 
   ```sh
@@ -28,7 +28,7 @@ You can pass more than one path:
 ./opencode-secure.sh /path/to/frontend /path/to/backend
 ```
 
-The script:
+By default, the script:
 
 1. Resolves the project paths to absolute paths.
 2. Builds a Fedora image with OpenCode and the base tooling (git, gcc, make,
@@ -48,6 +48,24 @@ several paths, each one is mounted in its own subdirectory named after the
 path's basename, for example `/workspace/frontend` and `/workspace/backend`.
 If two paths have the same basename, later ones get a numeric suffix such as
 `backend-2`. Duplicate paths are ignored.
+
+## Using a prepared image
+
+Pass `--image IMAGE` before the project paths to start the sandbox from an
+image that already contains OpenCode and your project's dependencies:
+
+```sh
+./opencode-secure.sh --image localhost/opencode-dev -- /path/to/project
+```
+
+The launcher passes the image directly to `podman run`, skipping the Fedora
+image build and all project RPM manifests. Workspace mounts, `--env`, and
+credential forwarding work as usual.
+
+After a default launch, you can use `FROM localhost/opencode-fedora` in your
+Containerfile to inherit OpenCode and the sandbox user. The launcher starts
+`/bin/bash` as UID/GID `1000:1000` and mounts OpenCode's files under
+`/home/opencodeuser`, so keep that user's writable home in the image.
 
 ## Forwarding environment variables
 
@@ -125,7 +143,7 @@ passed to `dnf install` during the image build.
 
 ## Notes
 
-- The image is rebuilt on every launch so OpenCode is always up to date.
+- The default image is rebuilt on every launch so OpenCode is always up to date.
 - The container runs with `--security-opt no-new-privileges`, a PID limit, and
   `--userns=keep-id`, so everything inside runs as your current user.
 - The OpenCode config is shared via `~/.config/opencode-secure` so your setup
