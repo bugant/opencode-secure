@@ -64,6 +64,23 @@ arguments to `--env`, and wildcard patterns are rejected. Values are available
 to OpenCode and the commands it runs. The launcher passes only the names to
 `podman run` and does not add them as image build arguments.
 
+## Using an AI gateway with a credentials file
+
+Configure the gateway provider and models in your host OpenCode config first.
+If the provider reads its key from `{file:~/.config/company-gateway/key}`,
+start the sandbox with the matching path relative to your home directory:
+
+```sh
+./opencode-secure.sh --ai-gateway-credentials-file .config/company-gateway/key -- /path/to/project
+```
+
+Run `opencode` in the container shell. The option makes the selected file
+available read-only at the same `~/` path, without mounting its parent directory
+or putting the key in an environment variable. You can combine it with `--env`.
+Pass the path to one existing, readable regular file under your home directory;
+omit the leading `~/` and use the real path (no symlinks or `..` components).
+Colons and newlines in the mount path are unsupported.
+
 ## Installing extra packages per project
 
 Some projects need tools that aren't in the base image. To have the script

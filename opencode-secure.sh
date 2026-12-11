@@ -1,27 +1,69 @@
 #!/bin/bash
-# Usage: ./opencode-secure.sh [--env NAME]... [--] /path/to/repo [/path/to/another/repo ...]
+# Usage: ./opencode-secure.sh [--env NAME]... [--ai-gateway-credentials-file HOME_RELATIVE_PATH] [--] PROJECT...
 # set -e
 
 PODMAN_ENV_ARGS=()
-while [[ ${1-} == --env ]]; do
-  if [[ ! ${2-} =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
-    echo "Error: --env requires a variable name, not a value or pattern." >&2
-    exit 1
-  fi
-  if ! printenv "$2" >/dev/null; then
-    echo "Error: $2 is not exported in the launcher environment." >&2
-    exit 1
-  fi
-  PODMAN_ENV_ARGS+=(--env "$2")
+credentials_path=
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --env)
+      if [[ ! ${2-} =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+        echo "Error: --env requires a variable name, not a value or pattern." >&2
+        exit 1
+      fi
+      if ! printenv "$2" >/dev/null; then
+        echo "Error: $2 is not exported in the launcher environment." >&2
+        exit 1
+      fi
+      PODMAN_ENV_ARGS+=(--env "$2")
+      ;;
+    --ai-gateway-credentials-file)
+      if [[ -n $credentials_path ]]; then
+        echo "Error: --ai-gateway-credentials-file may only be specified once." >&2
+        exit 1
+      fi
+      if [[ -z ${2-} || $2 == --* || $2 == /* || /$2/ == */../* ]]; then
+        echo "Error: --ai-gateway-credentials-file requires a home-relative file path without '..'." >&2
+        exit 1
+      fi
+      credentials_path=$2
+      ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
   shift 2
 done
-if [[ ${1-} == -- ]]; then
-  shift
-fi
 
 if [ $# -eq 0 ]; then
-  echo "Usage: $0 [--env NAME]... [--] /path/to/your/project [/path/to/another/project ...]" >&2
+  echo "Usage: $0 [--env NAME]... [--ai-gateway-credentials-file HOME_RELATIVE_PATH] [--] PROJECT..." >&2
   exit 1
+fi
+
+PODMAN_CREDENTIALS_MOUNT=()
+if [[ -n $credentials_path ]]; then
+  source_file="$HOME/$credentials_path"
+  if [[ ! -f $source_file || ! -r $source_file ]]; then
+    echo "Error: gateway credentials must be a readable regular file." >&2
+    exit 1
+  fi
+  if [[ $source_file == *:* || $source_file == *$'\n'* ]]; then
+    echo "Error: credentials mount paths cannot contain colons or newlines." >&2
+    exit 1
+  fi
+  # Keep the host and container paths identical relative to their respective homes.
+  relative_path=$(realpath -es --relative-to="$HOME" -- "$source_file") || exit 1
+  if [[ $(realpath -e --relative-to="$HOME" -- "$source_file") != "$relative_path" ]]; then
+    echo "Error: use the gateway credentials file's real path under your home directory (no symlinks)." >&2
+    exit 1
+  fi
+  case $relative_path in
+    .config/opencode/service.json)
+      echo "Error: .config/opencode/service.json is reserved for the sandbox's OpenCode service." >&2
+      exit 1
+      ;;
+    .config/opencode/*) ;; # Already shared read-only by the global config mount.
+    *) PODMAN_CREDENTIALS_MOUNT=(-v "$source_file:/home/opencodeuser/$relative_path:ro") ;;
+  esac
 fi
 
 # Resolve the provided paths to absolute paths and verify they are directories
@@ -214,6 +256,7 @@ ARG BUILD_GROUP_ID=1000
 # Install minimal tooling. Use podman-remote instead of full podman —
 # it talks to the host's podman socket and avoids needing nested
 # user namespaces, CAP_SYS_ADMIN, or /dev/fuse inside the container.
+# Create a user-owned ~/.config before Podman creates any file mount points there.
 RUN dnf install -y \
     bash \
     curl \
@@ -242,7 +285,7 @@ RUN dnf install -y \
     && ln -s /usr/bin/podman-remote /usr/bin/podman \
     && groupadd --gid $BUILD_GROUP_ID $BUILD_USER \
     && useradd --create-home --uid $BUILD_USER_ID --gid $BUILD_GROUP_ID $BUILD_USER \
-    && mkdir -p /home/$BUILD_USER/.local/state \
+    && mkdir -p /home/$BUILD_USER/.config /home/$BUILD_USER/.local/state \
     && chown -R $BUILD_USER:$BUILD_USER /home/$BUILD_USER
 
 # Download a fresh OpenCode every time
@@ -284,6 +327,7 @@ podman run -it --rm \
   "${PODMAN_CONFIG_MOUNT[@]}" \
   -v "$OPENCODE_CONFIG_DIR":/home/opencodeuser/.opencode:cached \
   -v "$OPENCODE_LOCAL_DIR":/home/opencodeuser/.local/share/opencode:cached \
+  "${PODMAN_CREDENTIALS_MOUNT[@]}" \
   -v "$PODMAN_SOCK":/run/podman/podman.sock \
   "${PODMAN_ENV_ARGS[@]}" \
   -e HOST_WORKSPACE_FOLDER="$HOST_WORKSPACE_FOLDER" \
